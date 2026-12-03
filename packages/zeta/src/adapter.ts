@@ -466,6 +466,7 @@ const historyDeliveryStatus = (row: Record<string, unknown>, resent: Set<unknown
 const historyRow = (value: unknown, calls: Map<string, ToolCall>, resent: Set<unknown>): RunEvent[] => {
   const row = object(value, "history row");
   if (row.event === "usage") return fromZetaEvent(row);
+  if (row.event === "turn_start") return [{ type: "turn_recorded", data: turnData(object(row.data, "data")) }];
   if (row.event === "delivery_status") return historyDeliveryStatus(row, resent);
   if (row.event === "served_turn_end") return []; // a turn-end fact for `servedTurnOutcome`, not a transcript row
   if (row.event === "history_group_truncated") return [{ type: "history_truncated", text: "[history group too large; truncated]" }];

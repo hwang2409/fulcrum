@@ -120,7 +120,7 @@ test("malformed event fuzz is total and equals a valid-only replay", () => {
 const tool = { id: "t", name: "bash", arguments: {} };
 const fieldCases: Array<{ event: Record<string, unknown>; fields: Array<[string, unknown]> }> = [
   { event: { type: "run_end", outcome: "unknown", data: {} }, fields: [["type", 1], ["outcome", "wrong"], ["data", 1]] },
-  ...["run_start", "turn_start", "turn_end", "message_start", "message_reset"].map((type) => ({ event: { type, data: {} }, fields: [["type", 1], ["data", 1]] as Array<[string, unknown]> })),
+  ...["run_start", "turn_start", "turn_recorded", "turn_end", "message_start", "message_reset"].map((type) => ({ event: { type, data: {} }, fields: [["type", 1], ["data", 1]] as Array<[string, unknown]> })),
   { event: { type: "retry" }, fields: [["type", 1]] },
   { event: { type: "message_delta", message_id: "m", delta: "x", kind: "text" }, fields: [["type", 1], ["message_id", 1], ["delta", 1], ["kind", 1]] },
   { event: { type: "message_block", message_id: "m", block: { type: "text" } }, fields: [["type", 1], ["message_id", 1], ["block", null], ["block.type", 1]] },

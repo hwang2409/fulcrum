@@ -419,7 +419,7 @@ export function createClient(transport: Transport, scheduler?: Scheduler, closeE
       const id = nextId++;
       const abort = () => settle(id, (item) => item.reject(Object.assign(new Error("request aborted"), { name: "AbortError" }))); // host code: outside; README row "client functions held as values"
       const session = typeof params.session_id === "string" ? params.session_id : undefined;
-      const joinReply = method === "session_history_and_subscribe"
+      const joinReply = method === "session_history_and_subscribe" || method === "session_interaction_join"
         ? replayRegistry?.beginJoinRequest(session, requestOptions.signal) : undefined;
       const item: Pending = { resolve: joinReply ? (result) => {
         // Record the stream before a following end frame can arrive, not in the loader's promise continuation.
@@ -565,7 +565,11 @@ export function createClient(transport: Transport, scheduler?: Scheduler, closeE
   });
   const hello = (requestedFeatures?: string[], role: "controller" | "observer" = "controller"): Promise<HelloResult> => {
     const requested = new Set(requestedFeatures ?? []);
-    const features = [...new Set([...(requestedFeatures ?? []), ...(requested.has("delivery_id") ? ["send_images_delivery_id"] : []), ...(options.hostCommands ? ["session_host_commands"] : []), "served_turn_end"])];
+    if (requested.has("shared_session_interaction")) {
+      requested.add("multi_controller");
+      requested.add("session_replay_seq");
+    }
+    const features = [...new Set([...requested, ...(requested.has("delivery_id") ? ["send_images_delivery_id"] : []), ...(options.hostCommands ? ["session_host_commands"] : []), "served_turn_end"])];
     const send = () => request("hello", { protocol_version: "1.2", client_version: "1.2", role, ...(features ? { features } : {}) }) as Promise<HelloResult>;
     return (transport.ready ? transport.ready.then(send) : send()).then((result) => { // host code: outside; README row "transport"
       handshaken = true;

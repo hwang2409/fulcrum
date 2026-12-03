@@ -225,6 +225,7 @@ export type RunEvent =
       type:
         | "run_start"
         | "turn_start"
+        | "turn_recorded"
         | "turn_end"
         | "message_start"
         | "message_reset";

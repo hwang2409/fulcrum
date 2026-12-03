@@ -18,8 +18,16 @@ export interface OutlineSplice {
   readonly items: readonly OutlineItem[];
 }
 
+export interface StoredTurn {
+  readonly turn: string;
+  /** The adapter's durable turn identifier, when known. */
+  readonly id?: string;
+  /** Adapter-defined cause. Undefined means unreported; null is an explicit absence. */
+  readonly cause?: unknown;
+}
+
 export interface RunState {
-  turns: string[];
+  turns: readonly StoredTurn[];
   outline: readonly OutlineItem[];
   usage: Record<string, number>;
   agent: "idle" | "running";
@@ -174,6 +182,7 @@ export const eventSchemas = {
   run_start: { data: optional(object) },
   run_end: { outcome: optional(oneOf("completed", "cancelled", "failed", "disconnected", "unknown")), data: optional(object) },
   turn_start: { data: optional(object) },
+  turn_recorded: { data: optional(object) },
   turn_end: { data: optional(object) },
   message_start: { data: optional(object) },
   message_reset: { data: optional(object) },
@@ -513,12 +522,14 @@ export function reduceAllWithEntities(
         endActiveStreams();
         break;
       case "turn_start":
-        next.turn = "running";
-        next.turns = [
-          ...next.turns,
-          String(event.data?.turn ?? next.turns.length + 1),
-        ];
+      case "turn_recorded": {
+        if (event.type === "turn_start") next.turn = "running";
+        const { turn, turn_id, cause } = event.data ?? {};
+        const id = typeof turn_id === "string" && turn_id ? turn_id : undefined;
+        if (id !== undefined && next.turns.some((turn) => turn.id === id)) break;
+        next.turns = [...next.turns, { turn: String(turn ?? next.turns.length + 1), id, cause }];
         break;
+      }
       case "turn_end":
         next.turn = "idle";
         endActiveMessage();
