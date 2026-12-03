@@ -538,3 +538,43 @@ test("a resolved approval folds into its tool's row, in the same place live and 
   const denied = replay([request, { type: "approval_end", request_id: "approval-1", decision: "deny" }]);
   expect(ids(denied)).toEqual(["approval:approval-1"]);
 });
+
+test("outline positions keep the durable turn that first owned them", () => {
+  const cause = { label: "first" };
+  const request: RunEvent = { type: "approval_request", request_id: "p", tool_call: toolCall, delegated: false };
+  const commit = (id: string): RunEvent => ({ type: "message_commit", message_id: id, message: message(id) });
+  const store = replay([
+    { type: "turn_start", data: { turn_id: "a", turn: 1, cause } },
+    commit("first"), request,
+  ]);
+  const positions = () => store.getOutline().map(({ id, turnId }) => [id, turnId]);
+  expect(positions()).toEqual([["message:first", "a"], ["approval:p", "a"]]);
+  const first = store.getState().turns[0];
+  for (const event of [
+    { type: "turn_recorded", data: { turn_id: "b" } },
+    { type: "tool_start", tool_call: toolCall },
+    { type: "approval_end", request_id: "p", decision: "approve" },
+    { type: "tool_start", tool_call: { ...toolCall, id: "other" } },
+    commit("first"), // An update does not change the first position's owner.
+    { type: "turn_recorded", data: { turn_id: "a", turn: 99, cause: "duplicate" } },
+    commit("again"),
+    { type: "turn_end" },
+    commit("after-turn"),
+    { type: "turn_start", data: { turn_id: "b" } },
+    commit("back-to-b"),
+    { type: "run_end" },
+    commit("after-run"),
+    { type: "turn_start", data: { turn_id: "c" } },
+    { type: "turn_recorded", data: { turn_id: "" } },
+    commit("no-durable-id"),
+  ] satisfies RunEvent[]) store.dispatch(event);
+  expect(positions()).toEqual([
+    ["message:first", "a"], ["tool:tool-1", "a"], ["tool:other", "b"], ["message:again", "a"],
+    ["message:after-turn", undefined], ["message:back-to-b", "b"], ["message:after-run", undefined],
+    ["message:no-durable-id", undefined],
+  ]);
+  expect(store.getState().turns.map((turn) => turn.id)).toEqual(["a", "b", "c", undefined]);
+  expect(store.getState().turns[0]).toBe(first);
+  expect(first.turn).toBe("1");
+  expect(first.cause).toBe(cause);
+});

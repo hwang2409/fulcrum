@@ -1219,3 +1219,30 @@ test("a 1,000,000-event resync inside a history window applies without exceeding
   store.resync(hugePage());
   expect((store.getItem("message:huge") as { text: string }).text).toHaveLength(1_000_000);
 });
+
+test("prepending just turn metadata publishes a same-id outline replacement", () => {
+  const store = createRunStore((flush) => flush());
+  store.beginHistory();
+  store.resync([commit("m")]);
+  const before = store.getOutlineSnapshot();
+  expect(before.items).toEqual([{ id: "message:m", kind: "message" }]);
+  let notifications = 0;
+  store.subscribeOutline(() => notifications++);
+  store.prepend([{ type: "turn_recorded", data: { turn_id: "t", cause: { label: "history" } } }]);
+  expect(notifications).toBe(1);
+  const after = store.getOutlineSnapshot();
+  expect(after.items).toEqual([{ id: "message:m", kind: "message", turnId: "t" }]);
+  expect(after.change?.from).toBe(before.items);
+  expect(applyChange(after)).toEqual([{ index: 0, deleteCount: 1, items: [...after.items] }]);
+});
+
+test("resync publishes a fresh outline when only a row's turn changes", () => {
+  const store = createRunStore((flush) => flush());
+  store.resync([{ type: "turn_recorded", data: { turn_id: "a" } }, commit("m")]);
+  let notifications = 0;
+  store.subscribeOutline(() => notifications++);
+  store.resync([{ type: "turn_recorded", data: { turn_id: "b" } }, commit("m")]);
+  expect(notifications).toBe(1);
+  expect(store.getOutlineSnapshot().change).toBeNull();
+  expect(store.getOutline()[0].turnId).toBe("b");
+});

@@ -1,8 +1,8 @@
 import { memo, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentType, type CSSProperties, type ReactNode, type RefObject } from "react";
-import type { ApprovalDecision, ContentBlock, OutlineChange, RunEvent, RunItem, StoredResultBlock, TextSourceSnapshot } from "@fulcrum/core";
+import type { ApprovalDecision, ContentBlock, OutlineChange, OutlineItem, RunEvent, RunItem, RunState, StoredResultBlock, StoredTurn, TextSourceSnapshot } from "@fulcrum/core";
 import { sourceTail, storeToolView } from "@fulcrum/core/internal";
 import type { VirtualCache } from "@fulcrum/virtual";
-import { useItem, useItemSelector, useRunDiagnostics, useRunRetry, useRunStore, useTimelineSnapshot } from "./hooks.js";
+import { useItem, useItemSelector, useRun, useRunDiagnostics, useRunRetry, useRunStore, useTimelineSnapshot } from "./hooks.js";
 import { HighlightContext, Tokens, useTokens } from "./highlight.js";
 import { boundText, duration, GrownText, humanBytes, MAX_SUMMARY_CHARS, Output, sourceText } from "./tools/common.js";
 import { diffStatText } from "./tools/diff.js";
@@ -634,6 +634,22 @@ const Row = memo(function Row({ id, renderers }: { id: string; renderers?: Rende
   );
 });
 
+const noTurnPresentation = () => null;
+const reportTurnFailure = (error: unknown) => reportHostRenderFailure("renderTurn", error);
+
+const TimelineRow = memo(function TimelineRow({ id, renderers, turn, renderTurn, contained }: Pick<TimelineBaseProps, "renderers" | "renderTurn"> & { id: string; turn?: StoredTurn; contained: boolean }) {
+  const enabled = turn !== undefined && renderTurn !== undefined;
+  const presentation = useHostRender("renderTurn", turn, enabled ? renderTurn : noTurnPresentation, turn!, enabled);
+  const row = <Row id={id} renderers={renderers} />;
+  if (presentation == null || presentation === false) return row;
+  const slot = (
+    <RenderGuard resetKey={turn} onError={reportTurnFailure} fallback={null}>
+      <div data-part="turn-presentation" data-turn-id={turn!.id}>{presentation}</div>
+    </RenderGuard>
+  );
+  return contained ? <>{slot}{row}</> : <div>{slot}{row}</div>;
+});
+
 // A sub-agent row is fixed at 56 px; with the 12 px row gap the estimate is exact.
 const estimateRowSize = (kind: string) => kind === "tool" ? 120 : kind === "approval" ? 100 : kind === "message" ? 72 : kind === "sub_agent" ? 68 : 48;
 const virtualContainerStyle: CSSProperties = { position: "relative", display: "block", contain: "size style", overflowAnchor: "none" };
@@ -641,6 +657,12 @@ const virtualRowStyle: CSSProperties = { position: "absolute", insetBlockStart: 
 
 type TimelineBaseProps = {
   renderers?: Renderers;
+  /**
+   * Renders before the first transcript row owned by a durable turn. Keep this pure callback stable.
+   * React may invoke it more than once.
+   * @example renderTurn={(turn) => turn.cause ? <span>{String(turn.cause)}</span> : null}
+   */
+  renderTurn?: (turn: StoredTurn) => ReactNode;
   className?: string;
   /** Defaults to virtual mode above 200 rows. A replacement RunProvider store starts pinned to the bottom. */
   virtual?: boolean;
@@ -718,14 +740,35 @@ const ResyncStatus = () => {
   );
 };
 
-/** Pass a stable `renderers` object (module scope or memoized) so appends do not re-render every row. */
+/** Keep `renderers` and `renderTurn` stable so ordinary live appends do not re-render every row. */
 export const Timeline = memo(function Timeline(props: TimelineProps) {
   const store = useRunStore();
   return <><ResyncStatus /><TimelineForStore key={keyForStore(store)} {...props} store={store} /></>;
 });
 
-const TimelineForStore = memo(function TimelineForStore({ store, renderers, className, virtual, scrollRef, followRequest, renderJumpToLatest, initialViewport, onViewport, "aria-label": ariaLabel = "agent activity" }: TimelineProps & { store: object }) {
+const selectTurns = (state: RunState) => state.turns;
+const skipTurns = () => undefined;
+
+const TimelineForStore = memo(function TimelineForStore({ store, renderers, renderTurn, className, virtual, scrollRef, followRequest, renderJumpToLatest, initialViewport, onViewport, "aria-label": ariaLabel = "agent activity" }: TimelineProps & { store: object }) {
   const { items, change } = useTimelineSnapshot();
+  const turns = useRun(renderTurn ? selectTurns : skipTurns);
+  const turnById = useMemo(() => {
+    if (!turns) return;
+    const byId = new Map<string, StoredTurn>();
+    for (const turn of turns) if (turn.id !== undefined) byId.set(turn.id, turn);
+    return byId;
+  }, [turns]);
+  const hasTurnRenderer = renderTurn !== undefined;
+  const firstItemIdByTurnId = useMemo(() => {
+    if (!hasTurnRenderer) return;
+    const first = new Map<string, string>();
+    for (const { id, turnId } of items) {
+      if (turnId !== undefined && !first.has(turnId)) first.set(turnId, id);
+    }
+    return first;
+  }, [items, hasTurnRenderer]);
+  const turnForRow = ({ id, turnId }: OutlineItem) =>
+    turnId !== undefined && firstItemIdByTurnId?.get(turnId) === id ? turnById?.get(turnId) : undefined;
   const enabled = virtual ?? items.length > 200;
   const ownedScrollRef = useRef<HTMLDivElement>(null);
   const activeScrollRef = scrollRef ?? ownedScrollRef;
@@ -800,7 +843,7 @@ const TimelineForStore = memo(function TimelineForStore({ store, renderers, clas
             card?.scrollIntoView({ block: "nearest" });
             return card;
           }} />
-          {items.map(({ id }) => <Row key={id} id={id} renderers={renderers} />)}
+          {items.map((item) => <TimelineRow key={item.id} id={item.id} renderers={renderers} turn={turnForRow(item)} renderTurn={renderTurn} contained={false} />)}
         </div>
         <LiveAnnouncer items={items} change={change} />
       </TimelineLayout></NewestRowProvider>
@@ -851,7 +894,7 @@ const TimelineForStore = memo(function TimelineForStore({ store, renderers, clas
             }}
             style={{ ...virtualRowStyle, transform: `translateY(${row.start - list.snapshot.pendingJump}px)`, opacity: row === retainedRow ? 0 : undefined, pointerEvents: row === retainedRow ? "none" : undefined }}
           >
-            <Row id={row.id} renderers={renderers} />
+            <TimelineRow id={row.id} renderers={renderers} turn={turnForRow(items[row.index]!)} renderTurn={renderTurn} contained />
           </div>
         ))}
       </div>
