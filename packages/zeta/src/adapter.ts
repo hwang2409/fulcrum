@@ -79,6 +79,12 @@ const toolImage = (input: Record<string, unknown>, at: string): ImageContentBloc
   ...(typeof input.caption === "string" && input.caption.trim() ? { alt: input.caption } : {}),
   ...(positive(input.width) && positive(input.height) ? { width: input.width, height: input.height } : {}),
 });
+// With content_read, attachments are image stubs with opaque handles. Older attachments stay file rows.
+const attachmentBlock = (filename: string, size: unknown, handle: string | undefined, mediaType?: string): ContentBlock =>
+  handle === undefined
+    ? { type: "file", filename, ...(mediaType !== undefined && { mediaType }), ...(finite(size) && { size }) }
+    : { type: "image", filename, source: { kind: "lazy", key: handle }, ...(positive(size) && { size }) };
+
 // zeta's block types map onto fulcrum's: thinking is reasoning, an image's base64 data becomes a data URL.
 const contentBlock = (value: unknown, index: number): ContentBlock => {
   const input = object(value, `message.content[${index}]`);
@@ -93,13 +99,8 @@ const contentBlock = (value: unknown, index: number): ContentBlock => {
       };
     case "image":
       return image(input, `message.content[${index}]`);
-    // With content_read, history attachments are image stubs with opaque handles. Older history stays a file row.
-    case "attachment": {
-      const filename = string(input.name, `message.content[${index}].name`);
-      return input.handle === undefined
-        ? { type: "file", filename, ...(finite(input.size) ? { size: input.size } : {}) }
-        : { type: "image", filename, source: { kind: "lazy", key: string(input.handle, `message.content[${index}].handle`) }, ...(positive(input.size) ? { size: input.size } : {}) };
-    }
+    case "attachment":
+      return attachmentBlock(string(input.name, `message.content[${index}].name`), input.size, optionalString(input.handle, `message.content[${index}].handle`));
     case "redacted_thinking":
       return { type: "reasoning", text: "", redacted: true, data: string(input.data, `message.content[${index}].data`) };
     case "tool_use":
@@ -389,8 +390,11 @@ export function fromZetaEvent(value: unknown): RunEvent[] {
         return [{ type: "usage", usage }];
       }
       case "user_message": {
-        // A live echo names each image zeta stored ({ name, mime_type, size }) without its bytes: a file row, as in history.
-        const attachments = Array.isArray(wire.attachments) ? wire.attachments.flatMap((item: any) => typeof item?.name === "string" ? [{ type: "file", filename: item.name, ...(typeof item.mime_type === "string" && { mediaType: item.mime_type }), ...(finite(item.size) && { size: item.size }) }] : []) : undefined;
+        const attachments = Array.isArray(wire.attachments) ? wire.attachments.flatMap((item) => {
+          if (typeof item?.name !== "string") return [];
+          const handle = typeof item.handle === "string" && item.handle ? item.handle : undefined;
+          return [attachmentBlock(item.name, item.size, handle, typeof item.mime_type === "string" ? item.mime_type : undefined)];
+        }) : undefined;
         return [{ type: "user_message", text: string(wire.text, "text"), mode: string(wire.mode, "mode"), ...(attachments === undefined ? {} : { attachments }), ...(wire.delivery_id === undefined ? {} : { delivery_id: string(wire.delivery_id, "delivery_id") }) }];
       }
       case "error": {
