@@ -64,6 +64,7 @@ type Legacy = {
 type Owner = {
   readonly session: string;
   readonly mode: ReplayMode;
+  interaction?: boolean;
   generation: number;
   leases: number;
   store?: SessionStore;
@@ -456,7 +457,8 @@ export function createReplayRegistry(deps: {
       const controller = new AbortController();
       owner.controller = controller;
       try {
-        const result = parseJoin(await deps.request("session_history_and_subscribe", { session_id: owner.session }, { signal: controller.signal, timeoutMs: PAGE_TIMEOUT_MS }));
+        const method = owner.interaction ? "session_interaction_join" : "session_history_and_subscribe";
+        const result = parseJoin(await deps.request(method, { session_id: owner.session }, { signal: controller.signal, timeoutMs: PAGE_TIMEOUT_MS }));
         if (!current() || controller.signal.aborted) return;
         owner.controller = undefined;
         return commitJoin(owner, generation, result, rejoinCycles, replacingEndedStream);
@@ -518,9 +520,11 @@ export function createReplayRegistry(deps: {
     if (historyRetry) owner.state = { ...owner.state, history: { phase: "loading", messages: 0 } };
     void startJoin(owner, true, rejoinCycles, replacingEndedStream);
   };
-  const openSessionReplay = async (session: string, options: { signal?: AbortSignal } = {}): Promise<SessionReplayLease> => {
+  /** With `interaction`, join as a participant. Requires negotiated shared_session_interaction and the exact session id. */
+  const openSessionReplay = async (session: string, options: { signal?: AbortSignal; interaction?: boolean } = {}): Promise<SessionReplayLease> => {
     if (options.signal?.aborted) throw abortError();
     const owner = acquire(session, "sequenced");
+    owner.interaction = options.interaction;
     owner.navigationCleanup?.();
     if (options.signal) {
       const onAbort = () => { if (owners.get(session) === owner) suspend(owner); };

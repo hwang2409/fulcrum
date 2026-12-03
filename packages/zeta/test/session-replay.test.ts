@@ -66,6 +66,166 @@ const outlineText = (client: ReturnType<typeof createClient>, session = "session
     return [];
   });
 };
+const sharedInteraction = "shared_session_interaction";
+const interactionFeatures = [sharedInteraction, "multi_controller", "session_replay_seq"];
+
+test("requesting shared interaction negotiates its prerequisites", async () => {
+  const fake = harness({ features: [sharedInteraction] });
+  try {
+    expect(fake.sent[0]?.params).toMatchObject({ protocol_version: "1.2", role: "controller" });
+    expect(fake.sent[0]?.params.features).toEqual(expect.arrayContaining(interactionFeatures));
+    await fake.ready;
+  } finally { fake.client.close(); }
+});
+
+test("participant replay can send, approve, and abort", async () => {
+  const fake = harness({ features: interactionFeatures });
+  await fake.ready;
+  const opts = { interaction: true };
+  try {
+    const open = fake.client.openSessionReplay("session-a", opts);
+    await waitFor(() => fake.sent.length === 1);
+    const join = fake.sent[0]!;
+    const participant = join.method === "session_interaction_join";
+    fake.reply(join.id, joinResult({
+      messages: [row("prior", "prior reply")],
+      status: { state: "idle", pending_approvals: [], pending_approvals_truncated: false },
+      ...(participant && { interaction: { session_id: "session-a", role: "participant" } }),
+    }));
+    const lease = await open;
+    expect(outlineText(fake.client)).toEqual(["prior reply"]);
+    expect(lease.store.getState().agent).toBe("idle");
+    const accepted = [];
+    for (const [method, params, result] of [
+      ["send", { session_id: "session-a", text: "next" }, { accepted: true, session_id: "session-a" }],
+      ["approve", { request_id: "a" }, { accepted: true, request_id: "a", decision: "approve" }],
+      ["abort", {}, { aborted: true }],
+    ] as const) {
+      const count = fake.sent.length;
+      const request = fake.client.request(method, params).catch((error) => ({ code: error.code }));
+      const sent = fake.sent[count]!;
+      if (participant) fake.reply(sent.id, result);
+      else fake.fail(sent.id, -32003);
+      accepted.push(await request);
+    }
+    expect(accepted).toEqual([
+      { accepted: true, session_id: "session-a" },
+      { accepted: true, request_id: "a", decision: "approve" },
+      { aborted: true },
+    ]);
+    expect(join.params).toEqual({ session_id: "session-a" });
+    fake.event(delta(1, "live reply"));
+    fake.event(delta(1, "live reply"));
+    expect(outlineText(fake.client)).toEqual(["prior reply", "live reply"]);
+    expect(lease.lastSeq).toBe(1);
+    expect(fake.joins()).toHaveLength(0);
+  } finally { fake.client.close(); }
+});
+
+test("reconnect and replay stream replacement keep participant authority", async () => {
+  const opts = { interaction: true };
+  const first = harness({ features: interactionFeatures });
+  await first.ready;
+  const reconnectJoin = async (fake: Harness, count: number, stream: string) => {
+    await waitFor(() => fake.sent.length === count);
+    const join = fake.sent[count - 1]!;
+    const participant = join.method === "session_interaction_join";
+    fake.reply(join.id, joinResult({
+      messages: [row("replayed", "from history")],
+      replay: { stream_id: stream, history_seq: 0 },
+      ...(participant && { interaction: { session_id: "session-a", role: "participant" } }),
+    }));
+    return participant;
+  };
+  try {
+    const open = first.client.openSessionReplay("session-a", opts);
+    await reconnectJoin(first, 1, "before-drop");
+    await open;
+    first.close(1006);
+  } finally { first.client.close(); }
+
+  const next = harness({ features: interactionFeatures });
+  await next.ready;
+  try {
+    const open = next.client.openSessionReplay("session-a", opts);
+    const reconnected = await reconnectJoin(next, 1, "after-drop");
+    const lease = await open;
+    expect(outlineText(next.client)).toEqual(["from history"]);
+    next.event({ event: "replay_stream_ended", session_id: "session-a", stream_id: "after-drop", reason: "evicted" });
+    const recovered = await reconnectJoin(next, 2, "replacement");
+    await waitFor(() => lease.state.replay.phase === "joined");
+    const abort = next.client.request("abort").catch((error) => ({ code: error.code }));
+    if (recovered) next.reply(next.sent[2]!.id, { aborted: true });
+    else next.fail(next.sent[2]!.id, -32003);
+    expect(await abort).toEqual({ aborted: true });
+    expect(reconnected).toBe(true);
+    expect(next.joins()).toHaveLength(0);
+    next.event(delta(1, "after recovery", "replacement"));
+    expect(outlineText(next.client)).toEqual(["from history", "after recovery"]);
+  } finally { next.client.close(); }
+});
+
+test("an explicit interaction join retires the previous replay selection", async () => {
+  const fake = harness({ features: interactionFeatures });
+  await fake.ready;
+  try {
+    const old = await joined(fake);
+    const request = fake.client.request("session_interaction_join", { session_id: "session-b" });
+    fake.reply(fake.sent[1]!.id, joinResult({
+      replay: { stream_id: "stream-b", history_seq: 0 },
+      interaction: { session_id: "session-b", role: "participant" },
+    }));
+    await request;
+    fake.event({ event: "replay_stream_ended", session_id: "session-a", stream_id: "stream-a", reason: "rejoined" });
+    await flush();
+    expect(old.state.replay.phase).toBe("suspended");
+    expect(fake.joins()).toHaveLength(1);
+  } finally { fake.client.close(); }
+});
+
+const inboxCause = [{
+  kind: "project_inbox", notification_id: "inbox-1", messages: [
+    { message_id: "one", sender: { project: "sender-a", session: "source-1" } },
+    { message_id: "two", sender: { project: "sender-b", session: "source-2" } },
+    { message_id: "three", sender: { project: "sender-a", session: "source-3" } },
+  ],
+}];
+const wake = { turn: 1, turn_id: "wake", cause: inboxCause };
+
+test("the store keeps every live wake sender and records one turn per durable id", async () => {
+  const fake = harness();
+  await fake.ready;
+  try {
+    const lease = await joined(fake);
+    const turnStart = (seq: number, data: Record<string, unknown>) => fake.event({
+      event: "turn_start", session_id: "session-a", stream_id: "stream-a", seq, data,
+    });
+    turnStart(1, wake);
+    turnStart(2, { ...wake, turn: 2 });
+    turnStart(3, { turn: 1, turn_id: "manual", cause: null });
+    expect(lease.store.getState().turns).toEqual([
+      { turn: "1", id: "wake", cause: inboxCause }, { turn: "1", id: "manual", cause: null },
+    ]);
+  } finally { fake.client.close(); }
+});
+
+test("the store rebuilds a wake turn and its senders from history", async () => {
+  const fake = harness();
+  await fake.ready;
+  try {
+    const lease = await joined(fake, {
+      messages: [
+        { ...row("wake-row", "", "system"), event: "turn_start", data: wake },
+        row("reply", "after wake"),
+      ],
+      status: { state: "idle", pending_approvals: [], pending_approvals_truncated: false },
+    });
+    expect(outlineText(fake.client)).toEqual(["after wake"]);
+    expect(lease.store.getState().turns).toEqual([{ turn: "1", id: "wake", cause: inboxCause }]);
+    expect(lease.store.getState().turn).toBe("idle");
+  } finally { fake.client.close(); }
+});
+
 const staleEvent = { code: "stale_event_sequence" };
 const staleSnapshot = { code: "stale_history_snapshot" };
 const history = (text: string) => fromZetaHistory([row(text, text)]);
