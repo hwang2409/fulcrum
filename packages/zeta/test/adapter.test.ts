@@ -105,11 +105,19 @@ test("malformed attachment containers do not drop the user message", () => {
   }
 });
 
-test("a live user_message's attachments become file rows, as history's do", () => {
-  // zeta's echo of a send_images turn: each stored image by name, type, and size, never its bytes.
-  const attachments = [{ name: "circle.png", mime_type: "image/png", size: 2093 }, { size: 3 }];
+test("live user attachments with handles become lazy images and legacy attachments stay files", () => {
+  const attachments = [
+    { type: "attachment", name: "circle.png", mime_type: "image/png", size: 2093, handle: "opaque-image" },
+    { name: "legacy.png", mime_type: "image/png", size: 12 },
+    { name: "invalid.png", handle: 42 },
+    { size: 3 },
+  ];
   expect(fromZetaEvent({ event: "user_message", text: "describe this", mode: "send", attachments })).toEqual([
-    { type: "user_message", text: "describe this", mode: "send", attachments: [{ type: "file", filename: "circle.png", mediaType: "image/png", size: 2093 }] },
+    { type: "user_message", text: "describe this", mode: "send", attachments: [
+      { type: "image", filename: "circle.png", size: 2093, source: { kind: "lazy", key: "opaque-image" } },
+      { type: "file", filename: "legacy.png", mediaType: "image/png", size: 12 },
+      { type: "file", filename: "invalid.png" },
+    ] },
   ]);
 });
 
