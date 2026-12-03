@@ -29,12 +29,11 @@ export interface MarkdownProps {
   headingOffset?: number;
 }
 
-/** What a fence renderer gets: the fence's text, whether its closing fence has arrived, and the default code block. */
 export interface FenceProps {
   id: string;
   code: string;
   language: string;
-  /** False while the fence is still streaming in. */
+  /** True when this fence cannot receive more streamed text. When Markdown streaming is disabled, even an unclosed fence is done. */
   done: boolean;
   /** The highlighted code block markdown draws without a renderer. Keep it mounted in one place to keep its colors. */
   source: ReactNode;
