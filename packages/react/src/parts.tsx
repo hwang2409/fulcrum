@@ -767,8 +767,12 @@ const TimelineForStore = memo(function TimelineForStore({ store, renderers, rend
     }
     return first;
   }, [items, hasTurnRenderer]);
-  const turnForRow = ({ id, turnId }: OutlineItem) =>
-    turnId !== undefined && firstItemIdByTurnId?.get(turnId) === id ? turnById?.get(turnId) : undefined;
+  const turnForRow = (id: string, item: OutlineItem | undefined) => {
+    // The virtual snapshot can still refer to the previous outline during resync.
+    if (item?.id !== id) return;
+    const { turnId } = item;
+    return turnId !== undefined && firstItemIdByTurnId?.get(turnId) === id ? turnById?.get(turnId) : undefined;
+  };
   const enabled = virtual ?? items.length > 200;
   const ownedScrollRef = useRef<HTMLDivElement>(null);
   const activeScrollRef = scrollRef ?? ownedScrollRef;
@@ -843,7 +847,7 @@ const TimelineForStore = memo(function TimelineForStore({ store, renderers, rend
             card?.scrollIntoView({ block: "nearest" });
             return card;
           }} />
-          {items.map((item) => <TimelineRow key={item.id} id={item.id} renderers={renderers} turn={turnForRow(item)} renderTurn={renderTurn} contained={false} />)}
+          {items.map((item) => <TimelineRow key={item.id} id={item.id} renderers={renderers} turn={turnForRow(item.id, item)} renderTurn={renderTurn} contained={false} />)}
         </div>
         <LiveAnnouncer items={items} change={change} />
       </TimelineLayout></NewestRowProvider>
@@ -894,7 +898,7 @@ const TimelineForStore = memo(function TimelineForStore({ store, renderers, rend
             }}
             style={{ ...virtualRowStyle, transform: `translateY(${row.start - list.snapshot.pendingJump}px)`, opacity: row === retainedRow ? 0 : undefined, pointerEvents: row === retainedRow ? "none" : undefined }}
           >
-            <TimelineRow id={row.id} renderers={renderers} turn={turnForRow(items[row.index]!)} renderTurn={renderTurn} contained />
+            <TimelineRow id={row.id} renderers={renderers} turn={turnForRow(row.id, items[row.index])} renderTurn={renderTurn} contained />
           </div>
         ))}
       </div>

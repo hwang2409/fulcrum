@@ -273,6 +273,29 @@ test("history windows reject prepends after releasing their accepted events", ()
   expect(() => store.prepend([])).toThrow("prepend requires an open history window");
 });
 
+test("an empty final historical turn does not own the next user row", () => {
+  const store = createRunStore((flush) => flush());
+  store.beginHistory();
+  store.resync([
+    { type: "run_end" },
+    { type: "turn_recorded", data: { turn_id: "empty", cause: { label: "history" } } },
+  ]);
+  store.endHistory();
+  store.dispatch({ type: "user_message", text: "unrelated", mode: "send", delivery_id: "live" });
+
+  expect(store.getOutline()).toEqual([{ id: "user:delivery:live", kind: "user" }]);
+});
+
+test("ending history preserves a live turn that started during backfill", () => {
+  const store = createRunStore((flush) => flush());
+  store.beginHistory();
+  store.dispatch({ type: "turn_start", data: { turn_id: "live" } });
+  store.endHistory();
+  store.dispatch(commit("reply"));
+
+  expect(store.getOutline()).toEqual([{ id: "message:reply", kind: "message", turnId: "live" }]);
+});
+
 test("prepend joins an older message to its newer dropped status", () => {
   const store = createRunStore((flush) => flush());
   store.beginHistory();

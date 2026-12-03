@@ -153,6 +153,7 @@ export function createRunStore(scheduler: Scheduler = defaultScheduler, options:
   const replayTools = new Map<string, Extract<RunItem, { type: "tool" }>>();
   const retention = createToolRetention(itemBytes, runBytes);
   let historyOpen = false;
+  let closeRecordedTurn = false;
   let pendingOlderPages: RunEvent[][] = [];
   const listeners = new Set<Listener>();
   const outlineListeners = new Set<Listener>();
@@ -224,7 +225,12 @@ export function createRunStore(scheduler: Scheduler = defaultScheduler, options:
   };
 
   const flush = () => {
-    if (pending.length === 0 || disposed || desynced || flushing || notifying) return false;
+    if (disposed || desynced || flushing || notifying) return false;
+    if (closeRecordedTurn) {
+      closeRecordedTurn = false;
+      if (current.turn === "idle" && current.outlineTurnId !== undefined) current = { ...current, outlineTurnId: undefined };
+    }
+    if (pending.length === 0) return false;
     flushing = true;
     const events = pending;
     pending = [];
@@ -501,6 +507,8 @@ export function createRunStore(scheduler: Scheduler = defaultScheduler, options:
       if (!historyOpen) return;
       flush();
       flushPrepend();
+      // Close recorded ownership before the next reduction without changing an in-flight notification's snapshot.
+      closeRecordedTurn = true;
       notify();
       acceptedLog = [];
       replayTools.clear();
