@@ -9,7 +9,12 @@ export const RECEIPT_LIMIT = 1_000;
 export interface OutlineItem {
   readonly id: string;
   readonly kind: RunItem["type"];
+  /** Durable adapter turn id that owned this row's first outline position. */
+  readonly turnId?: string;
 }
+
+const outlineItem = (id: string, kind: OutlineItem["kind"], turnId?: string): OutlineItem =>
+  turnId === undefined ? { id, kind } : { id, kind, turnId };
 
 /** One positional outline edit, as `Array.prototype.splice` takes it: remove `deleteCount` entries at `index`, insert `items` there. */
 export interface OutlineSplice {
@@ -29,6 +34,8 @@ export interface StoredTurn {
 export interface RunState {
   turns: readonly StoredTurn[];
   outline: readonly OutlineItem[];
+  /** Durable turn id stamped onto newly inserted outline rows. */
+  outlineTurnId?: string;
   usage: Record<string, number>;
   agent: "idle" | "running";
   turn: "idle" | "running";
@@ -295,7 +302,7 @@ const finishPriorMessage = (next: RunState, id: string, endActiveMessage: () => 
   if (next.activeMessageId && next.activeMessageId !== id) endActiveMessage();
 };
 const appendMessageOutline = (next: RunState, itemId: string, spliceOutline: SpliceOutline) => {
-  spliceOutline(next.outline.length, 0, [{ id: itemId, kind: "message" }]);
+  spliceOutline(next.outline.length, 0, [outlineItem(itemId, "message", next.outlineTurnId)]);
   next.nextId += 1;
 };
 const reduceUserMessage = (
@@ -409,6 +416,7 @@ export function reduceAllWithEntities(
   const next: RunState = {
     turns: state.turns,
     outline: state.outline,
+    outlineTurnId: state.outlineTurnId,
     usage: state.usage,
     agent: state.agent,
     turn: state.turn,
@@ -432,7 +440,7 @@ export function reduceAllWithEntities(
   };
   const appendItem = (item: RunItem) => {
     setItem(item);
-    spliceOutline(next.outline.length, 0, [{ id: item.id, kind: item.type }]);
+    spliceOutline(next.outline.length, 0, [outlineItem(item.id, item.type, next.outlineTurnId)]);
   };
   const deleteItem = (id: string) => {
     entities.delete(id);
@@ -461,8 +469,9 @@ export function reduceAllWithEntities(
     if (approvalIndex < 0) return;
     const toolIndex = outlineIndex(next.outline, tool.id);
     if (toolIndex >= 0 && toolIndex < approvalIndex) return spliceOutline(approvalIndex, 1, []);
+    const position = next.outline[approvalIndex]!;
     if (toolIndex >= 0) spliceOutline(toolIndex, 1, []);
-    spliceOutline(approvalIndex, 1, [{ id: tool.id, kind: "tool" }]);
+    spliceOutline(approvalIndex, 1, [outlineItem(tool.id, "tool", position.turnId)]);
   };
   const mergeSubAgentRow = (event: SubAgentEvent, approval?: ApprovalChange) => {
     const id = `sub-agent:${event.childRunId}`;
@@ -516,6 +525,7 @@ export function reduceAllWithEntities(
         next.endOutcome = undefined;
         break;
       case "run_end":
+        next.outlineTurnId = undefined;
         next.agent = "idle";
         next.turn = "idle";
         if (event.outcome !== undefined) next.endOutcome = event.outcome;
@@ -526,11 +536,13 @@ export function reduceAllWithEntities(
         if (event.type === "turn_start") next.turn = "running";
         const { turn, turn_id, cause } = event.data ?? {};
         const id = typeof turn_id === "string" && turn_id ? turn_id : undefined;
+        next.outlineTurnId = id;
         if (id !== undefined && next.turns.some((turn) => turn.id === id)) break;
         next.turns = [...next.turns, { turn: String(turn ?? next.turns.length + 1), id, cause }];
         break;
       }
       case "turn_end":
+        next.outlineTurnId = undefined;
         next.turn = "idle";
         endActiveMessage();
         break;

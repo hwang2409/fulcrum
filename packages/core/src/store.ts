@@ -89,20 +89,23 @@ const structurallyEqual = (left: unknown, right: unknown): boolean => {
       && structurallyEqual((left as Record<string, unknown>)[key], (right as Record<string, unknown>)[key]));
 };
 
+const sameOutlineItem = (left: OutlineItem, right: OutlineItem | undefined) =>
+  right !== undefined && left.id === right.id && left.kind === right.kind && left.turnId === right.turnId;
+
 const outlineSuffixLength = (older: readonly OutlineItem[], newer: readonly OutlineItem[]) => {
   if (newer.length < older.length) return -1;
   const offset = newer.length - older.length;
-  return older.every((item, index) => item.id === newer[offset + index]?.id) ? offset : -1;
+  return older.every((item, index) => sameOutlineItem(item, newer[offset + index])) ? offset : -1;
 };
 // push(...source) passes every element as a call argument and throws RangeError for large arrays.
 const append = <T>(target: T[], source: readonly T[]) => {
   for (const item of source) target.push(item);
 };
 // The one owner of whether a resync notifies outline subscribers: always when a change is pending (a read may have
-// flushed it before its frame ran), else only when the replay's rows differ from the outline subscribers hold. Outline
-// ids carry their kind, so ids decide. What it publishes is a replacement (`change: null`).
+// flushed it before its frame ran), else only when the replay's rows differ from the outline subscribers hold.
+// What it publishes is a replacement (`change: null`).
 const resyncOutlineChange = (prior: readonly OutlineItem[], pending: boolean, next: readonly OutlineItem[]) =>
-  pending || prior.length !== next.length || prior.some((item, index) => item.id !== next[index]?.id);
+  pending || prior.length !== next.length || prior.some((item, index) => !sameOutlineItem(item, next[index]));
 
 const replayView = (view: ToolView | undefined): ToolView | undefined => {
   if (!view) return undefined;
@@ -150,6 +153,7 @@ export function createRunStore(scheduler: Scheduler = defaultScheduler, options:
   const replayTools = new Map<string, Extract<RunItem, { type: "tool" }>>();
   const retention = createToolRetention(itemBytes, runBytes);
   let historyOpen = false;
+  let closeRecordedTurn = false;
   let pendingOlderPages: RunEvent[][] = [];
   const listeners = new Set<Listener>();
   const outlineListeners = new Set<Listener>();
@@ -221,7 +225,12 @@ export function createRunStore(scheduler: Scheduler = defaultScheduler, options:
   };
 
   const flush = () => {
-    if (pending.length === 0 || disposed || desynced || flushing || notifying) return false;
+    if (disposed || desynced || flushing || notifying) return false;
+    if (closeRecordedTurn) {
+      closeRecordedTurn = false;
+      if (current.turn === "idle" && current.outlineTurnId !== undefined) current = { ...current, outlineTurnId: undefined };
+    }
+    if (pending.length === 0) return false;
     flushing = true;
     const events = pending;
     pending = [];
@@ -498,6 +507,8 @@ export function createRunStore(scheduler: Scheduler = defaultScheduler, options:
       if (!historyOpen) return;
       flush();
       flushPrepend();
+      // Close recorded ownership before the next reduction without changing an in-flight notification's snapshot.
+      closeRecordedTurn = true;
       notify();
       acceptedLog = [];
       replayTools.clear();

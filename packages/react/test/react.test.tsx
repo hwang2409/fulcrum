@@ -9,7 +9,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { act, Profiler, StrictMode, useState, type ComponentType, type ReactNode } from "react";
 import * as FulcrumReact from "../src/index.js";
 import { createRoot, type Root } from "react-dom/client";
-import { createRunStore, initialState, type OutlineSnapshot, type RunEvent, type RunItem, type ToolCall as ToolCallData } from "@fulcrum/core";
+import { createRunStore, initialState, type OutlineSnapshot, type RunEvent, type RunItem, type StoredTurn, type ToolCall as ToolCallData } from "@fulcrum/core";
 import { Markdown } from "../../markdown/src/react.js";
 import {
   announcementForItem,
@@ -2069,4 +2069,78 @@ test("after a keyboard decision, focus lands on the next approval's row, never o
   // A second Enter must not approve a request the user has not read: the row takes focus, Tab then reaches approve.
   expect(active.getAttribute("data-action")).toBeNull();
   expect(active.getAttribute("data-id")).toBe("approval:r2");
+});
+
+test.each([false, true])("Timeline places durable turn presentations in the original outline rows (virtual=%s)", (virtual) => {
+  restoreShims.push(shimProperty(HTMLElement.prototype, "clientHeight", { configurable: true, get: () => 600 }));
+  const store = createRunStore((flush) => flush());
+  const send = (...events: RunEvent[]) => act(() => events.forEach(store.dispatch));
+  const commit = (id: string): RunEvent => ({ type: "message_commit", message_id: id, message: message(id) });
+  const start = (id: string): RunEvent => ({ type: "turn_start", data: { turn_id: id } });
+  const cause = { label: "replayed cause" };
+  const calls: StoredTurn[] = [];
+  const renderTurn = (turn: StoredTurn) => {
+    calls.push(turn);
+    return <span>{turn.id}</span>;
+  };
+  const slots = () => [...container.querySelectorAll<HTMLElement>('[data-part="turn-presentation"]')];
+  store.beginHistory();
+  store.resync([commit("newest")]);
+  mount(<RunProvider store={store}><Timeline virtual={virtual} renderTurn={renderTurn} /></RunProvider>);
+  expect(slots()).toHaveLength(0);
+  act(() => store.prepend([{ type: "turn_recorded", data: { turn_id: "history", cause } }]));
+  expect(slots().map((slot) => slot.dataset.turnId)).toEqual(["history"]);
+  const [slot] = slots();
+  expect(slot.nextElementSibling).toBe(q('[data-id="message:newest"]'));
+  expect(calls.at(-1)).toBe(store.getState().turns[0]);
+  expect(calls.at(-1)?.cause).toBe(cause);
+  expect(store.getOutline()).toHaveLength(1);
+  if (virtual) {
+    const rows = container.querySelectorAll("[data-virtual-id]");
+    expect(rows).toHaveLength(1);
+    expect(rows[0].getAttribute("data-virtual-id")).toBe("message:newest");
+    expect(rows[0].contains(slot)).toBe(true);
+  } else {
+    expect(q('[data-part="timeline"]').children).toHaveLength(1);
+  }
+  send(start("a"), commit("first-a"), start("b"), commit("first-b"), start("a"), commit("second-a"));
+  expect(slots().map((slot) => [slot.dataset.turnId, slot.nextElementSibling?.getAttribute("data-id")])).toEqual([
+    ["history", "message:newest"], ["a", "message:first-a"], ["b", "message:first-b"],
+  ]);
+  const prior = [...calls];
+  send({ type: "message_commit", message_id: "first-a", message: message("updated a") });
+  expect(q('[data-id="message:first-a"]').textContent).toContain("updated a");
+  expect(calls).toHaveLength(prior.length);
+  send(start("later"), commit("later"));
+  expect(slots().map((slot) => slot.dataset.turnId)).toEqual(["history", "a", "b", "later"]);
+  expect(calls.filter((turn) => turn.id !== "later")).toEqual(prior);
+});
+
+test("Timeline keeps transcript rows when turn presentations are empty or fail", () => {
+  const reports: unknown[][] = [];
+  restoreShims.push(shimProperty(console, "error", { configurable: true, value: (...args: unknown[]) => reports.push(args) }));
+  const rows = ["visible", "null", "false", "direct", "descendant"];
+  const record = (id: string): RunEvent => ({ type: "turn_recorded", data: { turn_id: id } });
+  const { store } = setup([
+    ...rows.flatMap((id): RunEvent[] => [record(id), { type: "message_commit", message_id: id, message: message(id) }]),
+    record("no-row"),
+    { type: "turn_recorded", data: { turn: "ordinal-only" } },
+    { type: "message_commit", message_id: "no-id", message: message("no-id") },
+  ]);
+  function Broken(): never { throw new Error("descendant failed"); }
+  const renderTurn = ({ id }: StoredTurn) => {
+    if (id === "null") return null;
+    if (id === "false") return false;
+    if (id === "direct") throw new Error("direct failed");
+    if (id === "descendant") return <Broken />;
+    return <span>{id}</span>;
+  };
+  mount(<RunProvider store={store}><Timeline virtual={false} renderTurn={renderTurn} /></RunProvider>);
+  expect([...container.querySelectorAll('[data-part="turn-presentation"]')].map((slot) => slot.getAttribute("data-turn-id"))).toEqual(["visible"]);
+  expect([...container.querySelectorAll('[data-part="message"]')].map((row) => row.getAttribute("data-id"))).toEqual(
+    [...rows, "no-id"].map((id) => `message:${id}`),
+  );
+  expect(new Set(reports.filter(([message]) => message === "renderTurn could not render.").map(([, error]) => (error as Error).message))).toEqual(
+    new Set(["direct failed", "descendant failed"]),
+  );
 });
