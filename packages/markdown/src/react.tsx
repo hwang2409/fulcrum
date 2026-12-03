@@ -29,19 +29,18 @@ export interface MarkdownProps {
   headingOffset?: number;
 }
 
-/** What a fence renderer gets: the fence's text, whether its closing fence has arrived, and the default code block. */
 export interface FenceProps {
   id: string;
   code: string;
   language: string;
-  /** False while the fence is still streaming in. */
+  /** True when this fence cannot receive more streamed text. When Markdown streaming is disabled, even an unclosed fence is done. */
   done: boolean;
   /** The highlighted code block markdown draws without a renderer. Keep it mounted in one place to keep its colors. */
   source: ReactNode;
 }
 export type Fences = Readonly<Record<string, ComponentType<FenceProps>>>;
 // `streaming`: the document still streams, so its tail block may draw the cursor (styles.css).
-type Shared = { highlight?: Highlighter; fences?: Fences; streaming?: boolean; headingOffset: number };
+type Shared = { highlight?: Highlighter; fences?: Fences; streaming: boolean; headingOffset: number };
 
 const InlineView = ({ nodes }: { nodes: Inline[] }): ReactNode => nodes.map((node, index) => {
   const key = index;
@@ -62,8 +61,8 @@ const InlineView = ({ nodes }: { nodes: Inline[] }): ReactNode => nodes.map((nod
 
 // A large block is the shared bounded viewer: one react commit of every token of a 330k-token block froze the page
 // for seconds. Each mounted range of it is highlighted on its own, through the same highlighter.
-const LargeCodeBlock = ({ id, block, highlight, seed }: { id: string; block: Extract<Block, { type: "code" }>; highlight?: Highlighter; seed?: Token[] | null }) =>
-  <HighlightContext.Provider value={highlight}><div data-part="md-code-block" data-language={block.language} data-size="large" data-state={block.open ? "streaming" : undefined}><CodeViewer text={block.value} language={block.language} id={id} done={!block.open} seed={seed} /></div></HighlightContext.Provider>;
+const LargeCodeBlock = ({ id, block, highlight, seed, live }: { id: string; block: Extract<Block, { type: "code" }>; highlight?: Highlighter; seed?: Token[] | null; live: boolean }) =>
+  <HighlightContext.Provider value={highlight}><div data-part="md-code-block" data-language={block.language} data-size="large" data-state={live ? "streaming" : undefined}><CodeViewer text={block.value} language={block.language} id={id} done={!live} seed={seed} /></div></HighlightContext.Provider>;
 
 // Tokens for `code`: tokens of an older revision that spell a prefix of it keep their colors and get the rest as plain
 // text, so a block never shows fewer characters than its source (a closing fence waits on its done colors).
@@ -81,7 +80,7 @@ function keepColors(previous: Token[] | null, candidate: Token[] | null, code: s
 
 // One component for a fence's whole life, so the tokens it has carry over when it becomes the viewer (over isLargeCode's
 // limits, or with more than INLINE_SPANS tokens): its colors never blink and the commit stays bounded.
-function CodeBlock({ id, block, highlight, streaming }: { id: string; block: Extract<Block, { type: "code" }>; highlight?: Highlighter; streaming?: boolean }) {
+function CodeBlock({ id, block, highlight, streaming, live }: { id: string; block: Extract<Block, { type: "code" }>; highlight?: Highlighter; streaming: boolean; live: boolean }) {
   const overflow = useOverflowFocus(block.language ? `${block.language} code` : "code");
   const large = isLargeCode(block.value);
   const version = useRef(0);
@@ -93,7 +92,7 @@ function CodeBlock({ id, block, highlight, streaming }: { id: string; block: Ext
   const [, setRevision] = useState(0);
   // The highlighter replaced this block's tokens (answered plain while its grammar was cold, now colored): ask again.
   useEffect(() => highlight?.subscribe(id, () => { request.current = undefined; setRevision((value) => value + 1); }), [highlight, id]);
-  const state = block.open ? "streaming" : "done";
+  const state = live ? "streaming" : "done";
   if (previous.current !== block.value) {
     previous.current = block.value;
     version.current++;
@@ -124,12 +123,12 @@ function CodeBlock({ id, block, highlight, streaming }: { id: string; block: Ext
 
   const latest = keepColors(tokens, immediate, block.value) ?? tokens;
   const shown = covering(latest, block.value);
-  if (large || (shown && shown.length > INLINE_SPANS)) return <LargeCodeBlock id={id} block={block} highlight={highlight} seed={latest} />;
+  if (large || (shown && shown.length > INLINE_SPANS)) return <LargeCodeBlock id={id} block={block} highlight={highlight} seed={latest} live={live} />;
   // While the document streams, the final line break renders after md-code-end, which anchors the cursor (styles.css):
   // a trailing break draws no line of its own, so the cursor ends the last code line, open or closed, and nothing moves.
   const end = streaming && block.value.endsWith("\n") ? "\n" : "";
   const body = shown ? <Tokens tokens={end ? withoutFinalBreak(shown) : shown} /> : end ? block.value.slice(0, -1) : block.value;
-  return <pre {...overflow} data-part="md-code-block" data-language={block.language} data-state={block.open ? "streaming" : undefined}><code>{body}{streaming && <span data-part="md-code-end">{end}</span>}</code></pre>;
+  return <pre {...overflow} data-part="md-code-block" data-language={block.language} data-state={live ? "streaming" : undefined}><code>{body}{streaming && <span data-part="md-code-end">{end}</span>}</code></pre>;
 }
 
 const withoutFinalBreak = (tokens: Token[]) => {
@@ -137,7 +136,7 @@ const withoutFinalBreak = (tokens: Token[]) => {
   return last.text === "\n" ? tokens.slice(0, -1) : [...tokens.slice(0, -1), { ...last, text: last.text.slice(0, -1) }];
 };
 
-const isOpen = (block: Block) => block.type === "code" ? block.open : undefined;
+const isLive = (block: Block, streaming: boolean) => streaming && block.type === "code" && block.open === true;
 const renderedHeadingLevel = (level: number, offset: number) => Math.min(6, Math.max(1, level + (Number.isFinite(offset) ? Math.trunc(offset) : 0)));
 
 const ListView = ({ id, block, highlight, fences, streaming, headingOffset }: { id: string; block: ListBlock } & Shared) => {
@@ -145,7 +144,7 @@ const ListView = ({ id, block, highlight, fences, streaming, headingOffset }: { 
   return <Tag data-part="md-list" start={block.ordered && block.start !== 1 ? block.start : undefined}>{block.items.map((item, index) => (
     <li key={index} data-part="md-list-item">
       {item.checked !== undefined && <input type="checkbox" disabled readOnly checked={item.checked} />}
-      {item.children.map((child, childIndex) => <BlockView key={childIndex} id={`${id}:${index}:${childIndex}`} block={child} open={isOpen(child)} highlight={highlight} fences={fences} streaming={streaming} headingOffset={headingOffset} />)}
+      {item.children.map((child, childIndex) => <BlockView key={childIndex} id={`${id}:${index}:${childIndex}`} block={child} live={isLive(child, streaming)} highlight={highlight} fences={fences} streaming={streaming} headingOffset={headingOffset} />)}
     </li>
   ))}</Tag>;
 };
@@ -155,7 +154,7 @@ const TableView = ({ block }: { block: Extract<Block, { type: "table" }> }) => {
   return <table {...overflow} data-part="md-table"><thead><tr>{block.header.map((cell, index) => <th key={index} align={block.align[index]}><InlineView nodes={cell} /></th>)}</tr></thead>{block.rows.length ? <tbody>{block.rows.map((row, rowIndex) => <tr key={rowIndex}>{row.map((cell, cellIndex) => <td key={cellIndex} align={block.align[cellIndex]}><InlineView nodes={cell} /></td>)}</tr>)}</tbody> : null}</table>;
 };
 
-const BlockView = memo(function BlockView({ id, block, highlight, fences, streaming, headingOffset }: { id: string; block: Block; open: boolean | undefined } & Shared): ReactNode {
+const BlockView = memo(function BlockView({ id, block, highlight, fences, streaming, headingOffset, live }: { id: string; block: Block; live: boolean } & Shared): ReactNode {
   if (block.type === "paragraph") return block.tight
     ? <InlineView nodes={block.children} />
     : <p data-part="md-paragraph"><InlineView nodes={block.children} /></p>;
@@ -165,17 +164,16 @@ const BlockView = memo(function BlockView({ id, block, highlight, fences, stream
     return <Tag data-part="md-heading" data-level={level}><InlineView nodes={block.children} /></Tag>;
   }
   if (block.type === "code") {
-    const source = <CodeBlock id={id} block={block} highlight={highlight} streaming={streaming} />;
+    const source = <CodeBlock id={id} block={block} highlight={highlight} streaming={streaming} live={live} />;
     const Fence = block.language ? fences?.[block.language.toLowerCase()] : undefined;
-    return Fence ? <Fence id={id} code={block.value} language={block.language!} done={!block.open} source={source} /> : source;
+    return Fence ? <Fence id={id} code={block.value} language={block.language!} done={!live} source={source} /> : source;
   }
   if (block.type === "list") return <ListView id={id} block={block} highlight={highlight} fences={fences} streaming={streaming} headingOffset={headingOffset} />;
-  if (block.type === "blockquote") return <blockquote data-part="md-blockquote">{block.children.map((child, index) => <BlockView key={index} id={`${id}:${index}`} block={child} open={isOpen(child)} highlight={highlight} fences={fences} streaming={streaming} headingOffset={headingOffset} />)}</blockquote>;
+  if (block.type === "blockquote") return <blockquote data-part="md-blockquote">{block.children.map((child, index) => <BlockView key={index} id={`${id}:${index}`} block={child} live={isLive(child, streaming)} highlight={highlight} fences={fences} streaming={streaming} headingOffset={headingOffset} />)}</blockquote>;
   if (block.type === "rule") return <hr data-part="md-rule" />;
   return <TableView block={block} />;
-// An open block can be the same object, grown in place (a fence after a whole-line delta) and then closed in place: it
-// re-renders while open and once more when `open` (a prop of its own, read before the object changed) turns false.
-}, (prior, next) => prior.block === next.block && !(next.block.type === "code" && next.block.open) && prior.open === next.open && prior.id === next.id && prior.highlight === next.highlight && prior.fences === next.fences && prior.streaming === next.streaming && prior.headingOffset === next.headingOffset);
+// A live fence can grow and close in place: it re-renders while live and once more when the `live` prop turns false.
+}, (prior, next) => prior.block === next.block && !next.live && prior.live === next.live && prior.id === next.id && prior.highlight === next.highlight && prior.fences === next.fences && prior.streaming === next.streaming && prior.headingOffset === next.headingOffset);
 
 export const Markdown = memo(function Markdown({ source, streaming = false, highlight, id, fences, headingOffset = 2 }: MarkdownProps) {
   const documentId = id ?? "markdown";
@@ -195,5 +193,5 @@ export const Markdown = memo(function Markdown({ source, streaming = false, high
     }
     blocks = current.document.render();
   }
-  return <>{blocks.map((block, index) => <BlockView key={index} id={`${documentId}:${index}`} block={block} open={isOpen(block)} highlight={highlight} fences={fences} streaming={streaming} headingOffset={headingOffset} />)}</>;
+  return <>{blocks.map((block, index) => <BlockView key={index} id={`${documentId}:${index}`} block={block} live={isLive(block, streaming)} highlight={highlight} fences={fences} streaming={streaming} headingOffset={headingOffset} />)}</>;
 });

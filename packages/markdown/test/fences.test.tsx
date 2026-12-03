@@ -147,6 +147,17 @@ test("a code block says it streams only while its fence is open, so a streaming 
   expect(state("run:\n\n```sh\nbun test\n", false)).toBeUndefined();
 });
 
+test.each([
+  ["list", "-", "  "],
+  ["blockquote", ">", "> "],
+])("a large fence in a %s is live only while the document streams", (_, marker, prefix) => {
+  const source = `${marker} \`\`\`ts\n${`${prefix}const x = 1;\n`.repeat(50)}${prefix}const y = 2;`;
+  const html = renderToStaticMarkup(<Markdown source={source} streaming={false} />);
+  expect(html).toContain('data-part="text-viewer"');
+  expect(html).not.toContain('data-part="text-viewer-status"');
+  expect(renderToStaticMarkup(<Markdown source={source} streaming />)).toContain('data-part="text-viewer-status"');
+});
+
 test("while the document streams, a fence's final line break follows the cursor's anchor, open or closed", () => {
   for (const source of ["```sh\nbun run typecheck\n", "```sh\nbun run typecheck\n```\n"]) {
     const html = renderToStaticMarkup(<Markdown source={source} streaming />);
