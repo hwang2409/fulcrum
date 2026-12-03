@@ -429,12 +429,13 @@ export function fromZetaEvent(value: unknown): RunEvent[] {
   }
 }
 
+// Zeta's serve protocol documents these reasons for dropped steer history rows.
+const steerDropReasons: ReadonlySet<unknown> = new Set(["restart", "abort", "clear", "disconnect", "turn_end", "failed"]);
+
 /**
- * The client resends a steer that a turn's end dropped as a new message with a new delivery id, and live, that resend
- * takes over the steer's row (one delivered row). Zeta's history has no link between the two rows, so a `turn_end`
- * drop folds into the next user row with its text, unless an unrelated user row comes first. A steer dropped twice (its
- * resend raced a new turn, went out as a steer, and was dropped again) has two such drops: the user row folds them all.
- * Other drops (a stop, a restart) are never resent, so they always stay "not delivered".
+ * If the client resends a dropped steer, history has no link between the original and the resend. A drop with a known
+ * reason folds into the next user row with matching text, unless an unrelated user row comes first. If the same steer
+ * was dropped more than once, the user row folds all matching drops. Unmatched drops stay "not delivered".
  * shortcut: within one `fromZetaHistory` call; a drop and its resend split across two pages show the drop as not delivered.
  */
 const resentDrops = (rows: readonly unknown[]) => {
@@ -443,7 +444,7 @@ const resentDrops = (rows: readonly unknown[]) => {
   for (const row of rows) {
     const value = row as { event?: unknown; status?: unknown; reason?: unknown; role?: unknown; content?: unknown; tool_result?: unknown } | null;
     if (!value || typeof value !== "object" || !Array.isArray(value.content)) continue;
-    if (value.event === "delivery_status" && value.status === "dropped" && value.reason === "turn_end") pending.push({ row, text: text(value.content) });
+    if (value.event === "delivery_status" && value.status === "dropped" && steerDropReasons.has(value.reason)) pending.push({ row, text: text(value.content) });
     else if (value.event === undefined && value.role === "user" && value.tool_result == null) {
       const content = text(value.content as unknown[]);
       const matches = pending.filter((drop) => drop.text === content);

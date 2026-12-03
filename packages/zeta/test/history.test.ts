@@ -325,8 +325,8 @@ const historyUsers = (rows: unknown[]) => {
   };
 };
 
-test("a turn-end drop whose text the client resent reloads as one delivered row, as it looked live", () => {
-  expect(historyUsers([dropRow("id-2", "also check x", "turn_end"), userRow("u3", "also check x", "id-3")])).toEqual({ users: [{ text: "also check x", status: undefined }], notices: 0 });
+test.each(["restart", "abort", "clear", "disconnect", "turn_end", "failed"])("a steer dropped for %s folds into its resend on reload", (reason) => {
+  expect(historyUsers([dropRow("id-2", "also check x", reason), userRow("u3", "also check x", "id-3")])).toEqual({ users: [{ text: "also check x", status: undefined }], notices: 0 });
 });
 
 test("several turn-end drops fold into their resends in order, across the resent turn's rows", () => {
@@ -359,9 +359,10 @@ test("a turn-end drop that nothing resent stays one not-delivered row, even befo
     .toEqual([{ text: "also check x", status: "dropped" }, { text: "something else", status: undefined }, { text: "also check x", status: undefined }]);
 });
 
-test("a drop the user's stop caused stays not delivered, even when the same text was sent again", () => {
-  expect(historyUsers([dropRow("id-2", "cancel this", "abort"), userRow("u3", "cancel this", "id-3")]).users)
-    .toEqual([{ text: "cancel this", status: "dropped" }, { text: "cancel this", status: undefined }]);
+test("drops with missing or unknown reasons stay not delivered even when the next user row matches", () => {
+  for (const reason of [undefined, "unrecognized"])
+    expect(historyUsers([dropRow("id-2", "also check x", reason), userRow("u3", "also check x", "id-3")]).users)
+      .toEqual([{ text: "also check x", status: "dropped" }, { text: "also check x", status: undefined }]);
 });
 
 test("a legacy dropped row without a reason becomes a text-omitted user row", () => {
